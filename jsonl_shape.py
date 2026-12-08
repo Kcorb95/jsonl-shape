@@ -1,7 +1,7 @@
 """Summarize field presence and JSON value types in a JSON Lines stream."""
 
 import argparse
-from collections import Counter
+from collections import Counter, defaultdict
 from collections.abc import Iterable
 from dataclasses import asdict, dataclass, field
 import json
@@ -23,7 +23,7 @@ JSON_TYPES = {
 @dataclass
 class Profile:
     records: int = 0
-    fields: dict[str, Counter[str]] = field(default_factory=dict)
+    fields: defaultdict[str, Counter[str]] = field(default_factory=lambda: defaultdict(Counter))
 
 
 @dataclass(frozen=True)
@@ -51,7 +51,7 @@ def profile_lines(lines: Iterable[str]) -> Profile:
             raise ValueError(f"line {number}: expected a JSON object")
         profile.records += 1
         for key, value in record.items():
-            profile.fields.setdefault(key, Counter())[JSON_TYPES[type(value)]] += 1
+            profile.fields[key][JSON_TYPES[type(value)]] += 1
     return profile
 
 
@@ -98,7 +98,7 @@ def main(argv: list[str] | None = None) -> int:
 
     try:
         if args.file == "-":
-            profile = profile_lines(sys.stdin)
+            profile = profile_lines(line.decode("utf-8") for line in sys.stdin.buffer)
         else:
             with Path(args.file).open(encoding="utf-8") as lines:
                 profile = profile_lines(lines)
