@@ -3,7 +3,7 @@
 import argparse
 from collections import Counter
 from collections.abc import Iterable
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 import json
 from pathlib import Path
 import sys
@@ -24,6 +24,14 @@ JSON_TYPES = {
 class Profile:
     records: int = 0
     fields: dict[str, Counter[str]] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class FieldSummary:
+    name: str
+    present: int
+    missing: int
+    types: dict[str, int]
 
 
 def reject_constant(_value: str) -> None:
@@ -47,18 +55,45 @@ def profile_lines(lines: Iterable[str]) -> Profile:
     return profile
 
 
-def render_text(profile: Profile) -> str:
-    rows = [f"Records: {profile.records}", "Field\tPresent\tMissing\tTypes"]
+def summarize(profile: Profile) -> list[FieldSummary]:
+    summaries = []
     for key, counts in sorted(profile.fields.items()):
         present = sum(counts.values())
-        types = ", ".join(f"{kind}={count}" for kind, count in sorted(counts.items()))
-        rows.append(f"{json.dumps(key)}\t{present}\t{profile.records - present}\t{types}")
+        summaries.append(FieldSummary(key, present, profile.records - present, dict(sorted(counts.items()))))
+    return summaries
+
+
+def render_text(records: int, fields: list[FieldSummary]) -> str:
+    rows = [f"Records: {records}", "Field\tPresent\tMissing\tTypes"]
+    for entry in fields:
+        types = ", ".join(f"{kind}={count}" for kind, count in entry.types.items())
+        rows.append(f"{json.dumps(entry.name)}\t{entry.present}\t{entry.missing}\t{types}")
     return "\n".join(rows)
+
+
+def check_fields(fields: list[FieldSummary], required: set[str], consistent: bool) -> list[str]:
+    by_name = {entry.name: entry for entry in fields}
+    problems = []
+    for name in sorted(required):
+        entry = by_name.get(name)
+        if entry is None:
+            problems.append(f"required field {json.dumps(name)} is absent")
+        elif entry.missing:
+            problems.append(f"required field {json.dumps(name)} is missing from {entry.missing} record(s)")
+    if consistent:
+        for entry in fields:
+            if len(entry.types) > 1:
+                kinds = ", ".join(entry.types)
+                problems.append(f"field {json.dumps(entry.name)} has mixed types ({kinds})")
+    return problems
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="jsonl-shape", description=__doc__)
     parser.add_argument("file", nargs="?", default="-", help="JSON Lines file or - for standard input")
+    parser.add_argument("--format", choices=("text", "json"), default="text")
+    parser.add_argument("--require", action="append", default=[], metavar="FIELD", help="require a field in every record")
+    parser.add_argument("--consistent", action="store_true", help="fail when a field has more than one value type")
     args = parser.parse_args(argv)
 
     try:
@@ -71,8 +106,15 @@ def main(argv: list[str] | None = None) -> int:
         parser.exit(2, "jsonl-shape: expected UTF-8 input\n")
     except (OSError, ValueError) as error:
         parser.exit(2, f"jsonl-shape: {error}\n")
-    print(render_text(profile))
-    return 0
+    fields = summarize(profile)
+    if args.format == "json":
+        print(json.dumps({"records": profile.records, "fields": [asdict(entry) for entry in fields]}, indent=2))
+    else:
+        print(render_text(profile.records, fields))
+    problems = check_fields(fields, set(args.require), args.consistent)
+    for problem in problems:
+        print(f"jsonl-shape: {problem}", file=sys.stderr)
+    return int(bool(problems))
 
 
 if __name__ == "__main__":
